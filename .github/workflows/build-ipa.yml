@@ -7,40 +7,28 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-13
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: 安装 XcodeGen
+      - name: install xcodegen
         run: brew install xcodegen
 
-      - name: 生成 Xcode 工程
+      - name: generate project
         run: xcodegen generate
 
-      - name: 编译（未签名）
+      - name: build
         run: |
-          xcodebuild \
-            -project MiosTFT.xcodeproj \
-            -target MiosTFT \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            ONLY_ACTIVE_ARCH=NO \
-            clean build | tail -40
+          xcodebuild -project MiosTFT.xcodeproj -target MiosTFT -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ONLY_ACTIVE_ARCH=NO clean build
 
-      - name: 打包 ipa
+      - name: package ipa
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/MiosTFT.app Payload/
           zip -qry MiosTFT.ipa Payload
           ls -lh MiosTFT.ipa
 
-      - name: 上传产物
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: MiosTFT-ipa
           path: MiosTFT.ipa
