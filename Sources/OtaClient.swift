@@ -2,7 +2,6 @@ import Foundation
 import CryptoKit
 
 /// 16868 端口：TFT 固件刷写（5A A5 com_protocol v3）
-@MainActor
 final class OtaClient {
     private let tcp = TCPStream()
 
@@ -142,8 +141,8 @@ final class OtaClient {
                 for i in idx...end {
                     let a = i * Self.packetSize
                     let b = min(fw.count, a + Self.packetSize)
-                    let chunk = fw.subdata(in: a..<b)
-                    try await tcp.send(frame(cmdWrite, UInt8(i % window), chunk))
+                    let piece = fw.subdata(in: a..<b)
+                    try await tcp.send(frame(cmdWrite, UInt8(i % window), piece))
                 }
                 let wr = try await resp()
                 let wst = wr.count > 6 ? wr[6] : 255
