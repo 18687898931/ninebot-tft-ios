@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 全局状态。所有 UI 变更统一回主线程，避免并发隔离问题。
