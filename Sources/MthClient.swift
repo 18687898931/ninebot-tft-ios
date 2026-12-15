@@ -1,7 +1,6 @@
 import Foundation
 
 /// 16869 端口：MTH1 主题包上传（.ntm）
-@MainActor
 final class MthClient {
     private let tcp = TCPStream()
 
@@ -73,7 +72,7 @@ final class MthClient {
                           length: Int32, crc: UInt32, payload: Data) -> Data {
         var p = Data()
         p.append(le32(magic))
-        p.append(1)
+        p.append(1)      // version
         p.append(op)
         p.append(slot)
         p.append(0)
