@@ -39,10 +39,12 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .navigationViewStyle(.stack)
-        .fileImporter(isPresented: $showPicker,
-                      allowedContentTypes: allowedTypes,
-                      allowsMultipleSelection: false) { result in
-            handlePick(result)
+        .sheet(isPresented: $showPicker) {
+            DocPicker { url in
+                showPicker = false
+                handlePick(url)
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -219,53 +221,38 @@ struct ContentView: View {
 
     // MARK: - 逻辑
 
-    private var allowedTypes: [UTType] {
-        var t: [UTType] = []
-        if let n = UTType(filenameExtension: "ntm") { t.append(n) }
-        t.append(.data)
-        return t
-    }
-
     private func say(_ s: String) {
         DispatchQueue.main.async { log += s + "\n" }
     }
 
-    private func handlePick(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let d = try Data(contentsOf: url)
-                fileName = url.lastPathComponent
-                payload = d
-                progress = 0
-                log = ""
-                if url.pathExtension.lowercased() == "ntm" {
-                    let i = try MthClient.parseNtm(d)
-                    kind = .theme
-                    ntmInfo = i
-                    status = "主题已选好，点「刷进仪表」"
-                    log = "载入 \(fileName)\n\(d.count) 字节 · 画布 \(i.w)×\(i.h) · \(i.slug)\n"
-                } else {
-                    kind = .fw
-                    ntmInfo = nil
-                    guard d.count > 1_000_000 else {
-                        throw TCPError.refused("太小，不像完整固件包")
-                    }
-                    status = "固件已选好，点「刷固件」"
-                    log = "载入 \(fileName)\n\(d.count) 字节\n"
-                }
-            } catch {
-                kind = .none
-                payload = nil
+    private func handlePick(_ url: URL) {
+        do {
+            let d = try Data(contentsOf: url)
+            fileName = url.lastPathComponent
+            payload = d
+            progress = 0
+            log = ""
+            if url.pathExtension.lowercased() == "ntm" {
+                let i = try MthClient.parseNtm(d)
+                kind = .theme
+                ntmInfo = i
+                status = "主题已选好，点「刷进仪表」"
+                log = "载入 \(fileName)\n\(d.count) 字节 · 画布 \(i.w)×\(i.h) · \(i.slug)\n"
+            } else {
+                kind = .fw
                 ntmInfo = nil
-                status = "这文件不对"
-                log = "✗ \(error.localizedDescription)\n"
+                guard d.count > 1_000_000 else {
+                    throw TCPError.refused("太小，不像完整固件包")
+                }
+                status = "固件已选好，点「刷固件」"
+                log = "载入 \(fileName)\n\(d.count) 字节\n"
             }
-        case .failure(let e):
-            status = "没选成：\(e.localizedDescription)"
+        } catch {
+            kind = .none
+            payload = nil
+            ntmInfo = nil
+            status = "这文件不对"
+            log = "✗ \(error.localizedDescription)\n"
         }
     }
 
@@ -335,6 +322,31 @@ struct ContentView: View {
                     log += "✗ \(error)\n"
                 }
             }
+        }
+    }
+}
+
+// MARK: - 系统文档选择器（asCopy 拷进沙盒，兼容性最好）
+struct DocPicker: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        vc.delegate = context.coordinator
+        vc.allowsMultipleSelection = false
+        vc.shouldShowFileExtensions = true
+        return vc
+    }
+
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let u = urls.first { onPick(u) }
         }
     }
 }
