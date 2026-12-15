@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor
+/// 全局状态。所有 UI 变更统一回主线程，避免并发隔离问题。
 final class Store: ObservableObject {
     @Published var log: String = ""
     @Published var progress: Double = 0
@@ -13,15 +13,32 @@ final class Store: ObservableObject {
     let mth = MthClient()
 
     init() {
-        ota.onLog = { [weak self] s in self?.append(s) }
-        ota.onProgress = { [weak self] p in self?.progress = p }
-        mth.onLog = { [weak self] s in self?.append(s) }
-        mth.onProgress = { [weak self] p in self?.progress = p }
+        ota.onLog = { [weak self] s in self?.pushLog(s) }
+        ota.onProgress = { [weak self] p in self?.pushProgress(p) }
+        mth.onLog = { [weak self] s in self?.pushLog(s) }
+        mth.onProgress = { [weak self] p in self?.pushProgress(p) }
     }
 
-    func append(_ s: String) {
-        log += s + "\n"
-        if log.count > 40000 { log = String(log.suffix(30000)) }
+    func pushLog(_ s: String) {
+        DispatchQueue.main.async {
+            self.log += s + "\n"
+            if self.log.count > 40000 {
+                self.log = String(self.log.suffix(30000))
+            }
+        }
+    }
+
+    func pushProgress(_ p: Double) {
+        DispatchQueue.main.async {
+            self.progress = max(0, min(1, p))
+        }
+    }
+
+    func setBusy(_ b: Bool, _ msg: String? = nil) {
+        DispatchQueue.main.async {
+            self.busy = b
+            if let m = msg { self.status = m }
+        }
     }
 
     func clear() {
@@ -37,8 +54,8 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                HStack {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Text("仪表地址")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -46,66 +63,84 @@ struct ContentView: View {
                         .textFieldStyle(.roundedBorder)
                         .keyboardType(.numbersAndPunctuation)
                         .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
                 }
                 .padding(.horizontal)
 
-                if store.progress > 0 && store.progress < 1 {
+                if store.busy {
                     ProgressView(value: store.progress)
                         .padding(.horizontal)
                 }
 
                 HStack(spacing: 8) {
-                    Button { run { try await store.ota.testConnect(host: store.host) } } label: {
+                    Button {
+                        act { try await store.ota.testConnect(host: store.host) }
+                    } label: {
                         Label("测试", systemImage: "bolt.horizontal")
                     }
-                    Button { run { let r = await store.mth.scan(store.host); store.append(r) } } label: {
-                        Label("扫端口", systemImage: "magnifyingglass")
+
+                    Button {
+                        act {
+                            let r = await store.mth.scan(store.host)
+                            store.pushLog(r)
+                        }
+                    } label: {
+                        Label("扇端口", systemImage: "magnifyingglass")
                     }
-                    Button { run { try await listThemes() } } label: {
+
+                    Button {
+                        act { try await listThemes() }
+                    } label: {
                         Label("主题", systemImage: "square.grid.2x2")
                     }
                 }
+                .font(.footnote)
                 .buttonStyle(.bordered)
                 .disabled(store.busy)
 
                 HStack(spacing: 8) {
-                    Button { showBinPicker = true } label: {
-                        Label("刷固件", systemImage: "arrow.down.circle")
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button { showNtmPicker = true } label: {
-                        Label("传主题", systemImage: "paintpalette")
+                    Button {
+                        showNtmPicker = true
+                    } label: {
+                        Label("传主题 (.ntm)", systemImage: "paintpalette")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.green)
-                }
-                .disabled(store.busy)
 
-                if store.busy {
-                    ProgressView().padding(.top, 2)
+                    Button {
+                        showBinPicker = true
+                    } label: {
+                        Label("刷固件", systemImage: "arrow.down.circle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
+                .font(.footnote)
+                .disabled(store.busy)
 
                 ScrollViewReader { proxy in
                     ScrollView {
-                        Text(store.log.isEmpty ? "点上面的按钮开始。\n\n刷之前：车通电、手机连 Ninebot 热点、关掉无线局域网助理。" : store.log)
+                        Text(store.log.isEmpty
+                             ? "① 车通电\n② iPhone 连车机热点 Ninebot-…\n③ 关掉「无线局域网助理」\n④ 点「传主题」选 .ntm"
+                             : store.log)
                             .font(.system(size: 11, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(8)
-                            .id("log")
+                            .id("logBottom")
                     }
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .padding(.horizontal)
                     .onChange(of: store.log) { _ in
-                        proxy.scrollTo("log", anchor: .bottom)
+                        proxy.scrollTo("logBottom", anchor: .bottom)
                     }
                 }
 
-                Text("刷完务必下电锁车 30 秒再上电，别立刻扫端口")
+                Text("刷固件后务必下电锁车 30 秒再上电")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 4)
             }
             .padding(.top, 6)
             .navigationTitle("九号 TFT 刷机台")
@@ -116,24 +151,24 @@ struct ContentView: View {
                         .font(.footnote)
                 }
             }
-            .fileImporter(isPresented: $showBinPicker,
-                          allowedContentTypes: [UTType(filenameExtension: "bin") ?? .data, .data],
-                          allowsMultipleSelection: false) { result in
-                guard case .success(let urls) = result, let u = urls.first else { return }
-                run {
-                    let ok = u.startAccessingSecurityScopedResource()
-                    defer { if ok { u.stopAccessingSecurityScopedResource() } }
-                    try await store.ota.flash(path: u, host: store.host)
-                }
-            }
             .fileImporter(isPresented: $showNtmPicker,
-                          allowedContentTypes: [UTType(filenameExtension: "ntm") ?? .data, .data],
+                          allowedContentTypes: [UTType.data],
                           allowsMultipleSelection: false) { result in
                 guard case .success(let urls) = result, let u = urls.first else { return }
-                run {
+                act {
                     let ok = u.startAccessingSecurityScopedResource()
                     defer { if ok { u.stopAccessingSecurityScopedResource() } }
                     try await store.mth.upload(path: u)
+                }
+            }
+            .fileImporter(isPresented: $showBinPicker,
+                          allowedContentTypes: [UTType.data],
+                          allowsMultipleSelection: false) { result in
+                guard case .success(let urls) = result, let u = urls.first else { return }
+                act {
+                    let ok = u.startAccessingSecurityScopedResource()
+                    defer { if ok { u.stopAccessingSecurityScopedResource() } }
+                    try await store.ota.flash(path: u, host: store.host)
                 }
             }
         }
@@ -141,15 +176,16 @@ struct ContentView: View {
 
     private func listThemes() async throws {
         try await store.mth.connect(store.host)
-        let (active, slots) = try await store.mth.list()
-        store.append("当前激活槽 \(active == 255 ? "内置(原厂)" : "\(active)")")
-        for s in slots {
-            let mark = s.slot == active ? "  ←当前" : ""
-            store.append("  槽\(s.slot) \(s.used ? "占用" : "空  ") \(byteStr(s.size)) \(s.title)\(mark)")
+        let r = try await store.mth.list()
+        store.pushLog("当前激活槽 \(r.active == 255 ? "内置(原厂)" : "\(r.active)")")
+        for s in r.slots {
+            let mark = s.slot == r.active ? "  ←当前" : ""
+            store.pushLog("  槽\(s.slot) \(s.used ? "占用" : "空  ") \(byteStr(s.size)) \(s.title)\(mark)")
         }
+        store.mth.abort()
     }
 
-    private func run(_ body: @escaping () async throws -> Void) {
+    private func act(_ body: @escaping () async throws -> Void) {
         guard !store.busy else { return }
         store.busy = true
         store.progress = 0
@@ -157,12 +193,12 @@ struct ContentView: View {
         Task {
             do {
                 try await body()
-                store.status = "完成"
+                store.pushLog("— 完成 —")
+                store.setBusy(false, "完成")
             } catch {
-                store.append("✗ \(error.localizedDescription)")
-                store.status = "出错"
+                store.pushLog("✗ \(error.localizedDescription)")
+                store.setBusy(false, "出错")
             }
-            store.busy = false
         }
     }
 }
