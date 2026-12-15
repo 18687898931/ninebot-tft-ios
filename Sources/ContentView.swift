@@ -2,24 +2,30 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 只做一件事：把 .ntm 主题文件通过 WiFi 传进仪表（16869 / MTH1）
+/// 九号 TFT：体检通道 + .ntm 刷主题 + .bin 刷固件，全走 WiFi
 struct ContentView: View {
+    enum PickedKind { case none, theme, fw }
+
     @State private var host = "192.168.1.1"
+
+    @State private var kind: PickedKind = .none
     @State private var payload: Data?
-    @State private var ntmName = ""
+    @State private var fileName = ""
     @State private var ntmInfo: MthClient.NtmInfo?
+
     @State private var showPicker = false
     @State private var busy = false
+    @State private var checking = false
     @State private var progress: Double = 0
-    @State private var status = "选个 .ntm 主题文件"
+    @State private var status = "先连车机热点，再点下面体检"
+    @State private var linkOK = false
     @State private var log = ""
-    @State private var ok = false
 
     var body: some View {
         NavigationView {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    hostBar
+                VStack(alignment: .leading, spacing: 16) {
+                    wifiCard
                     pickCard
                     fireButton
                     statusBox
@@ -29,7 +35,7 @@ struct ContentView: View {
                 .padding(18)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("仪表主题")
+            .navigationTitle("九号 TFT")
             .navigationBarTitleDisplayMode(.inline)
         }
         .navigationViewStyle(.stack)
@@ -40,39 +46,62 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 组件
+    // MARK: - WiFi / 体检
 
-    private var hostBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wifi")
-                .foregroundColor(.secondary)
-            TextField("仪表地址", text: $host)
-                .keyboardType(.decimalPad)
-                .textInputAutocapitalization(.never)
-                .disableAutocorrection(true)
-                .font(.system(.body, design: .monospaced))
-            Text(":16869")
-                .font(.system(.caption, design: .monospaced))
-                .foregroundColor(.secondary)
+    private var wifiCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: linkOK ? "wifi.circle.fill" : "wifi")
+                    .foregroundColor(linkOK ? .green : .secondary)
+                TextField("车机地址", text: $host)
+                    .keyboardType(.decimalPad)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .font(.system(.body, design: .monospaced))
+                Text(":16868 / 16869")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+            HStack {
+                Text(linkOK ? "✓ 通道已通，能刷了" : "手机要先连 Ninebot-xxxx 热点")
+                    .font(.caption)
+                    .foregroundColor(linkOK ? .green : .secondary)
+                Spacer()
+                Button {
+                    checkLink()
+                } label: {
+                    HStack(spacing: 4) {
+                        if checking { ProgressView().scaleEffect(0.8) }
+                        Text("体检通道")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color(.tertiarySystemFill))
+                    .cornerRadius(9)
+                }
+                .disabled(busy || checking)
+            }
         }
-        .padding(12)
+        .padding(14)
         .background(Color(.secondarySystemGroupedBackground))
         .cornerRadius(12)
     }
 
+    // MARK: - 选文件
+
     private var pickCard: some View {
-        Button {
-            showPicker = true
-        } label: {
+        Button { showPicker = true } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Image(systemName: payload == nil ? "plus.circle.fill" : "doc.zipper")
+                    Image(systemName: kind == .none ? "plus.circle.fill" : (kind == .theme ? "paintpalette.fill" : "memorychip"))
                         .font(.title3)
-                    Text(payload == nil ? "选主题文件" : ntmName)
+                        .foregroundColor(kind == .fw ? .red : .accentColor)
+                    Text(kind == .none ? "选文件（.ntm 主题 / .bin 固件）" : fileName)
                         .font(.headline)
                         .lineLimit(1)
                     Spacer()
-                    if payload != nil {
+                    if kind != .none {
                         Text("换")
                             .font(.footnote)
                             .padding(.horizontal, 10)
@@ -81,7 +110,7 @@ struct ContentView: View {
                             .cornerRadius(8)
                     }
                 }
-                if let i = ntmInfo {
+                if let i = ntmInfo, kind == .theme {
                     Text(i.title)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
@@ -95,8 +124,16 @@ struct ContentView: View {
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
+                } else if kind == .fw, let d = payload {
+                    HStack(spacing: 14) {
+                        tag("固件")
+                        tag(byteStr(d.count))
+                    }
+                    Text("⚠︎ 刷固件会动系统镜像，主题丢了能重传，固件错了要救砖")
+                        .font(.caption)
+                        .foregroundColor(.orange)
                 } else {
-                    Text("从「文件」里挑 .ntm，只认这个格式")
+                    Text(".ntm 走 16869 刷主题 · .bin 走 16868 刷固件")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -109,35 +146,34 @@ struct ContentView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - 刷写按钮
+
     private var fireButton: some View {
-        Button {
-            run()
-        } label: {
+        Button { run() } label: {
             HStack(spacing: 8) {
                 if busy { ProgressView().tint(.white) }
-                Text(busy ? "传着呢…" : "刷进仪表")
+                Text(busy ? "跑着呢…" : (kind == .fw ? "刷固件" : "刷进仪表"))
                     .font(.headline)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
-            .background(canFire ? Color.accentColor : Color(.systemGray4))
+            .background(canFire ? (kind == .fw ? Color.red : Color.accentColor) : Color(.systemGray4))
             .foregroundColor(canFire ? .white : .secondary)
             .cornerRadius(14)
         }
         .disabled(!canFire)
     }
 
-    private var canFire: Bool { payload != nil && !busy && !host.isEmpty }
+    private var canFire: Bool { payload != nil && !busy && !checking && !host.isEmpty }
 
     private var statusBox: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: ok ? "checkmark.seal.fill" : (busy ? "arrow.up.circle" : "info.circle"))
-                    .foregroundColor(ok ? .green : .secondary)
-                Text(status)
-                    .font(.subheadline)
+                Image(systemName: linkOK && !busy ? "checkmark.seal.fill" : (busy ? "arrow.up.circle" : "info.circle"))
+                    .foregroundColor(linkOK && !busy ? .green : .secondary)
+                Text(status).font(.subheadline)
                 Spacer()
-                if busy {
+                if busy && progress > 0 {
                     Text("\(Int(progress * 100))%")
                         .font(.system(.caption, design: .monospaced))
                         .foregroundColor(.secondary)
@@ -145,7 +181,6 @@ struct ContentView: View {
             }
             if busy || progress > 0 {
                 ProgressView(value: progress)
-                    .tint(ok ? .green : .accentColor)
             }
         }
         .padding(14)
@@ -155,16 +190,22 @@ struct ContentView: View {
     }
 
     private var logBox: some View {
-        ScrollView {
-            Text(log)
-                .font(.system(size: 11, design: .monospaced))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+        ScrollViewReader { proxy in
+            ScrollView {
+                Text(log)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .id("logEnd")
+            }
+            .frame(height: 200)
+            .padding(12)
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(12)
+            .onChange(of: log) { _ in
+                withAnimation { proxy.scrollTo("logEnd", anchor: .bottom) }
+            }
         }
-        .frame(height: 190)
-        .padding(12)
-        .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(12)
     }
 
     private func tag(_ s: String) -> some View {
@@ -185,6 +226,10 @@ struct ContentView: View {
         return t
     }
 
+    private func say(_ s: String) {
+        DispatchQueue.main.async { log += s + "\n" }
+    }
+
     private func handlePick(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
@@ -193,15 +238,27 @@ struct ContentView: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let d = try Data(contentsOf: url)
-                let i = try MthClient.parseNtm(d)
+                fileName = url.lastPathComponent
                 payload = d
-                ntmInfo = i
-                ntmName = url.lastPathComponent
-                ok = false
                 progress = 0
-                status = "已选好，点下面刷"
-                log = "载入 \(url.lastPathComponent)\n\(d.count) 字节 · 画布 \(i.w)×\(i.h) · \(i.slug)\n"
+                log = ""
+                if url.pathExtension.lowercased() == "ntm" {
+                    let i = try MthClient.parseNtm(d)
+                    kind = .theme
+                    ntmInfo = i
+                    status = "主题已选好，点「刷进仪表」"
+                    log = "载入 \(fileName)\n\(d.count) 字节 · 画布 \(i.w)×\(i.h) · \(i.slug)\n"
+                } else {
+                    kind = .fw
+                    ntmInfo = nil
+                    guard d.count > 1_000_000 else {
+                        throw TCPError.refused("太小，不像完整固件包")
+                    }
+                    status = "固件已选好，点「刷固件」"
+                    log = "载入 \(fileName)\n\(d.count) 字节\n"
+                }
             } catch {
+                kind = .none
                 payload = nil
                 ntmInfo = nil
                 status = "这文件不对"
@@ -212,36 +269,64 @@ struct ContentView: View {
         }
     }
 
+    /// 体检：扫 16860-16880，顺带测 16869 是不是 MTH
+    private func checkLink() {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        checking = true
+        linkOK = false
+        status = "体检中…"
+        log = ""
+        Task.detached(priority: .userInitiated) {
+            let c = MthClient()
+            let out = await c.scan(h)
+            let ok = out.contains("MTH") || out.contains("开")
+            DispatchQueue.main.async {
+                log += out + "\n"
+                checking = false
+                linkOK = ok
+                status = ok ? "通道是通的，选文件刷吧" : "通道不通：没连上 Ninebot 热点，或车没通电"
+            }
+        }
+    }
+
     private func run() {
         guard let data = payload else { return }
         let h = host.trimmingCharacters(in: .whitespaces)
+        let isTheme = (kind == .theme)
         busy = true
-        ok = false
+        linkOK = false
         progress = 0
-        status = "连仪表…"
+        status = isTheme ? "连 16869 传主题…" : "连 16868 刷固件…"
         log = ""
 
         let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("theme.ntm")
+            .appendingPathComponent(isTheme ? "up.ntm" : "up.bin")
 
         Task.detached(priority: .userInitiated) {
-            let c = MthClient()
-            c.onLog = { s in
-                DispatchQueue.main.async { log += s + "\n" }
-            }
-            c.onProgress = { p in
-                DispatchQueue.main.async { progress = p }
-            }
             do {
                 try data.write(to: tmp, options: .atomic)
-                try await c.connect(h)
-                c.abort()
-                try await c.upload(path: tmp)
+                if isTheme {
+                    let c = MthClient()
+                    c.onLog = { s in say(s) }
+                    c.onProgress = { p in
+                        DispatchQueue.main.async { progress = p }
+                    }
+                    try await c.connect(h)
+                    c.abort()
+                    try await c.upload(path: tmp)
+                } else {
+                    let c = OtaClient()
+                    c.onLog = { s in say(s) }
+                    c.onProgress = { p in
+                        DispatchQueue.main.async { progress = p }
+                    }
+                    try await c.flash(path: tmp, host: h)
+                }
                 DispatchQueue.main.async {
                     progress = 1
-                    ok = true
                     busy = false
-                    status = "刷好了，抬头看屏"
+                    linkOK = true
+                    status = isTheme ? "✓ 刷好了，抬头看屏" : "✓ 固件刷完，下电锁车 30 秒再上电"
                 }
             } catch {
                 DispatchQueue.main.async {
